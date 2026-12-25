@@ -106,6 +106,18 @@ jobs:
           ./installer/test-installer.ps1 -Setup (Resolve-Path $env:SETUP).Path
           ./installer/test-installer.ps1 -Setup "$env:RUNNER_TEMP\linked\RemoteBridge-Setup-$env:VERSION.exe" -ExtensionId ('a' * 32)
 
+      - name: Test the visible wizard
+        shell: pwsh
+        run: ./installer/test-wizard.ps1 -Setup (Resolve-Path $env:SETUP).Path -Screenshots wizard-screenshots
+
+      - name: Keep the wizard screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wizard-screenshots
+          path: wizard-screenshots
+          if-no-files-found: ignore
+
       - name: Keep the zip as a workflow artifact
         uses: actions/upload-artifact@v4
         with:

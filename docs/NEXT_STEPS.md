@@ -10,13 +10,15 @@ Do them in the order given unless a section says it can wait.
 |---|---|
 | Website and control plane (Floot) | Live at `https://remotebridge.floot.app` |
 | Windows host (`rb-host.exe`) | Works: enroll, approve, video, audio, control, clipboard, hide/restore, share code, unattended toggle, autostart, single instance |
-| Release build | `.github/workflows/release.yml` makes `remotebridge-host-windows.zip` on every tag or manual run |
+| Release build | `.github/workflows/release.yml` makes the installer and a zip on every tag or manual run |
 | Signaling server | Live on Fly.io at `wss://remotebridge-signaling.fly.dev/ws` |
 | TURN relay | **Not deployed.** Sessions work only when a direct connection is possible |
 | Chrome extension | Works unpacked in Chrome. **Not in any store yet** |
 | Code signing | **Not set up.** Windows shows a SmartScreen warning on the unsigned exe |
-| Installer and auto-update | **Not built.** Install is "unzip into `%LOCALAPPDATA%\RemoteBridge`" |
-| macOS host | **Not started.** Needs a Mac |
+| Installer | Built by the release workflow: `RemoteBridge-Setup-<version>.exe`, per user, no administrator rights |
+| Auto-update | **Not built.** Wait for code signing |
+| Payments | Were in Stripe **test mode** in October 2026: no real charges until live mode is switched on |
+| macOS host | **No app yet.** Capture, input and key storage are written in `platform/macos/`, untested on a real Mac |
 
 ---
 
@@ -199,21 +201,18 @@ This runs the tests and the lint, then writes `dist\remotebridge-extension-0.1.0
 
 The store assigns a **new extension id**. Then:
 
-1. Put that id in the native host install step. The release zip's `README.txt` and `extension/README.md` tell users to run `tools\install-native-host.ps1` with the id. Update both to show the real id so users can copy it.
+1. On GitHub: Settings, Secrets and variables, Actions, **Variables**, add `EXTENSION_IDS` with the Chrome id and the Edge id separated by a comma. The next installer build links both extensions by itself, so users no longer run a script.
 2. Install from the store on a clean browser profile and repeat the popup test: signed in, devices listed, native host found, Open starts the host.
 
 ---
 
-## 5. Installer and auto-update (decision needed first)
+## 5. Installer (built) and auto-update (later)
 
-Today the install is "unzip into `%LOCALAPPDATA%\RemoteBridge`, run `rb-host.exe autostart on`". That is fine for testers, not for customers.
+The installer is `installer/remotebridge.iss` (Inno Setup). The release workflow builds it, installs and uninstalls it on a clean Windows machine, and publishes it beside the zip.
 
-Decide:
+Get one without making a release: GitHub, Actions, Release, Run workflow, then download `remotebridge-setup-windows`.
 
-1. **Installer format.** Options: a per-user MSI built with WiX, or an Inno Setup exe. Both can register autostart, write the native-host manifest, and uninstall cleanly. Inno Setup is quicker to get right.
-2. **Auto-update.** The host already reads `updateRequired` and `minProtocolVersion` from `host/poll` and refuses to run when too old. What is missing is fetching and applying the new version. Options: the host checks the GitHub releases feed and downloads the signed zip, or a small updater exe. Do not build this until code signing (section 3) is done, because an updater that installs unsigned binaries is a security hole.
-
-Tell me which you pick and I will build it. Rough size: installer one day, updater two to three days plus tests.
+**Auto-update.** The host already reads `updateRequired` from `host/poll`. What is missing is fetching and running the new installer. Do not build this until code signing (section 3) is done, because an updater that installs unsigned programs is a security hole.
 
 ---
 
@@ -237,7 +236,7 @@ Use two Windows PCs on different networks (one on a phone hotspot is enough). PC
 
 | # | Step | Expect |
 |---|---|---|
-| 1 | On A: unzip the release, run `rb-host.exe enroll <code>`, then `autostart on`, sign out and in | Tray icon, no console window |
+| 1 | On A: run the installer, enter the code, leave "Start when I sign in" ticked, sign out and in | Tray icon, no console window |
 | 2 | On A: tray, Share this computer | 12-digit code |
 | 3 | On B: Support page, enter the code, request view only | A shows the approval window naming B's account |
 | 4 | On A: Allow | B shows the live screen within 5 s |
