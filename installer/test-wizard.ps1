@@ -28,7 +28,6 @@ function Save-Shot([string]$Name) {
     $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
     [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-    $s = New-Object System.Drawing.Bitmap $bmp, ([int]($b.Width*0.8)), ([int]($b.Height*0.8)); $ms = New-Object IO.MemoryStream; $s.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg); Write-Host "SHOT $Name $([Convert]::ToBase64String($ms.ToArray()))"
     $bmp.Save((Join-Path $Screenshots ('{0:d2}-{1}.png' -f $script:shot, $Name)))
 }
 # Delphi controls report no useful control type, so match on window class.
