@@ -10,3 +10,4 @@
 # Packaged extension and other build output.
 /dist
 
+/dist-installer

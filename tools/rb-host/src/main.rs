@@ -5,6 +5,8 @@
 //! rb-host run                                     stay online and serve sessions
 //! rb-host invite                                  print a 12-digit support code
 //! rb-host autostart on|off|status                 start at login (per-user Run key)
+//! rb-host is-enrolled                             exit code 0 when this PC is registered
+//! rb-host forget                                  wipe the key and local state (uninstall)
 //! rb-host --open-window                           what the browser extension's shim
 //!                                                 calls: start if not already running
 //! ```
@@ -80,6 +82,7 @@ mod platform {
     use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
     use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
     use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
     use windows::core::w;
 
     use crate::{HOST_VERSION, autostart, state};
@@ -105,13 +108,15 @@ mod platform {
             [cmd] if cmd == "run" => run(&path, false),
             [cmd] if cmd == "--open-window" => run(&path, true),
             [cmd] if cmd == "invite" => invite(&path),
+            [cmd] if cmd == "is-enrolled" => registered(&path).map(|_| ()),
+            [cmd] if cmd == "forget" => forget(&path),
             [cmd, which] if cmd == "autostart" => autostart_cmd(which),
             _ => Err(usage()),
         }
     }
 
     fn usage() -> String {
-        "usage: rb-host enroll <8-digit code> [--name <name>] | rb-host run | rb-host invite | rb-host autostart on|off|status | rb-host --open-window".into()
+        "usage: rb-host enroll <8-digit code> [--name <name>] | rb-host run | rb-host invite | rb-host autostart on|off|status | rb-host is-enrolled | rb-host forget | rb-host --open-window".into()
     }
 
     fn default_name() -> String {
@@ -138,8 +143,58 @@ mod platform {
         })
     }
 
+    /// The device id, if this PC is registered. When the owner removes the
+    /// device on the website the host wipes its key, so a saved id without a
+    /// key means "not registered" and must not block a new registration.
+    fn registration(path: &std::path::Path) -> Result<Option<String>, String> {
+        let id = state::load(path).map_err(|e| e.to_string())?;
+        let has_key = keys()
+            .public_key()
+            .map_err(|e| platform_error("device key", e))?
+            .is_some();
+        Ok(state::registered_id(id, has_key))
+    }
+
+    fn registered(path: &std::path::Path) -> Result<String, String> {
+        registration(path)?.ok_or_else(|| {
+            "this PC is not enrolled yet; run `rb-host enroll <code>` first".to_owned()
+        })
+    }
+
+    /// For the uninstaller: delete the device key and what was saved about
+    /// this PC. The device stays listed on the website until its owner
+    /// removes it there, but nothing can sign in as it any more.
+    fn forget(path: &std::path::Path) -> Result<(), String> {
+        let _instance =
+            claim_instance().ok_or("RemoteBridge is running; quit it from the tray icon first")?;
+        keys()
+            .wipe()
+            .map_err(|e| platform_error("could not delete the device key", e))?;
+        for file in [path, &state::unattended_path()] {
+            state::remove(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        }
+        println!("This PC's registration was deleted. Remove the device on the website too.");
+        Ok(())
+    }
+
+    /// Started from the Start menu or the browser, there is no terminal to
+    /// print to, so say it in a window instead of doing nothing.
+    fn show_not_registered() {
+        // SAFETY: a plain message box with static text and no owner window.
+        unsafe {
+            MessageBoxW(
+                None,
+                w!(
+                    "This PC is not registered yet.\n\nGet an 8-digit code from My devices on remotebridge.floot.app, then run the RemoteBridge installer again and enter it."
+                ),
+                w!("RemoteBridge"),
+                MB_OK | MB_ICONINFORMATION,
+            );
+        }
+    }
+
     fn enroll(path: &std::path::Path, code: &str, name: &str) -> Result<(), String> {
-        if let Some(id) = state::load(path).map_err(|e| e.to_string())? {
+        if let Some(id) = registration(path)? {
             return Err(format!(
                 "this PC is already enrolled as {id}. Remove it on the website before enrolling again."
             ));
@@ -151,6 +206,8 @@ mod platform {
                 .await
                 .map_err(|e| format!("enrollment failed: {e}"))?;
             state::save(path, &enrolled.device_id).map_err(|e| e.to_string())?;
+            // A new registration needs a new local yes to unattended access.
+            state::save_unattended(&state::unattended_path(), false).map_err(|e| e.to_string())?;
             println!("Enrolled device {}", enrolled.device_id);
             println!("Key fingerprint {}", enrolled.fingerprint);
             Ok(())
@@ -161,9 +218,7 @@ mod platform {
     /// 10 minutes and single use. The host keeps running separately; this only
     /// asks the server for a code.
     fn invite(path: &std::path::Path) -> Result<(), String> {
-        let device_id = state::load(path)
-            .map_err(|e| e.to_string())?
-            .ok_or("this PC is not enrolled yet; run `rb-host enroll <code>` first")?;
+        let device_id = registered(path)?;
         let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
         runtime.block_on(async {
             let response = client(Some(device_id))?
@@ -246,9 +301,12 @@ mod platform {
         if let Err(e) = state::write_version_marker(env!("CARGO_PKG_VERSION")) {
             log::warn!("could not write rb-host.version beside the exe: {e}");
         }
-        let device_id = state::load(path)
-            .map_err(|e| e.to_string())?
-            .ok_or("this PC is not enrolled yet; run `rb-host enroll <code>` first")?;
+        let Some(device_id) = registration(path)? else {
+            if from_open {
+                show_not_registered();
+            }
+            return Err("this PC is not enrolled yet; run `rb-host enroll <code>` first".into());
+        };
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
