@@ -1,13 +1,16 @@
 name: Release
 
-# Builds the Windows host and attaches it to the GitHub release for a tag
-# (v1.2.3). Run it by hand (workflow_dispatch) to get the zip as a workflow
-# artifact without making a release.
+# Builds the Windows host and its installer and attaches both to the GitHub
+# release for a tag (v1.2.3). Run it by hand (workflow_dispatch) to get them as
+# workflow artifacts without making a release.
 #
 # Signing happens only when the repository has the two secrets below; until
 # then the exe is unsigned and SmartScreen will warn on first run.
 #   CODESIGN_PFX_BASE64     the .pfx, base64-encoded
 #   CODESIGN_PFX_PASSWORD   its password
+#
+# Once the stores have assigned the extension ids, set the repository variable
+# EXTENSION_IDS (comma-separated) and the installer links the extension itself.
 
 on:
   push:
@@ -35,21 +38,13 @@ jobs:
       - name: Build
         run: cargo build --release -p rb-host-app -p rb-native-host
 
-      - name: Sign
+      - name: Sign the programs
         if: env.HAVE_CERT == 'true'
         shell: pwsh
         env:
           CODESIGN_PFX_BASE64: ${{ secrets.CODESIGN_PFX_BASE64 }}
           CODESIGN_PFX_PASSWORD: ${{ secrets.CODESIGN_PFX_PASSWORD }}
-        run: |
-          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CODESIGN_PFX_BASE64))
-          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' |
-            Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
-          & $signtool sign /f $pfx /p $env:CODESIGN_PFX_PASSWORD /fd sha256 `
-            /tr http://timestamp.digicert.com /td sha256 `
-            target\release\rb-host.exe target\release\rb-native-host.exe
-          Remove-Item $pfx
+        run: ./installer/sign.ps1 target/release/rb-host.exe, target/release/rb-native-host.exe
 
       - name: Package
         shell: pwsh
@@ -75,6 +70,41 @@ jobs:
           "@ | Set-Content -Path dist\README.txt
           Compress-Archive -Path dist\* -DestinationPath "remotebridge-host-windows-$version.zip"
           "ZIP=remotebridge-host-windows-$version.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "VERSION=$($version -replace '^v', '')" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build the installer
+        shell: pwsh
+        env:
+          EXTENSION_IDS: ${{ vars.EXTENSION_IDS }}
+        run: |
+          if ($env:EXTENSION_IDS -and $env:EXTENSION_IDS -notmatch '^[a-p]{32}(,[a-p]{32})*$') { throw 'EXTENSION_IDS must be 32-letter ids separated by commas' }
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'could not install Inno Setup' }
+          }
+          $numeric = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages.Where({ $_.name -eq 'rb-host-app' })[0].version
+          $common = "/DAppVersion=$env:VERSION", "/DNumericVersion=$numeric", 'installer\remotebridge.iss'
+          & $iscc /Qp "/DExtensionIds=$env:EXTENSION_IDS" @common
+          if ($LASTEXITCODE -ne 0) { throw 'installer build failed' }
+          # Same installer with a made-up extension id, only to test the link.
+          & $iscc /Qp "/DExtensionIds=$('a' * 32)" "/O$env:RUNNER_TEMP\linked" @common
+          if ($LASTEXITCODE -ne 0) { throw 'installer build failed' }
+          "SETUP=dist-installer/RemoteBridge-Setup-$env:VERSION.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Sign the installer
+        if: env.HAVE_CERT == 'true'
+        shell: pwsh
+        env:
+          CODESIGN_PFX_BASE64: ${{ secrets.CODESIGN_PFX_BASE64 }}
+          CODESIGN_PFX_PASSWORD: ${{ secrets.CODESIGN_PFX_PASSWORD }}
+        run: ./installer/sign.ps1 $env:SETUP
+
+      - name: Test install and uninstall
+        shell: pwsh
+        run: |
+          ./installer/test-installer.ps1 -Setup (Resolve-Path $env:SETUP).Path
+          ./installer/test-installer.ps1 -Setup "$env:RUNNER_TEMP\linked\RemoteBridge-Setup-$env:VERSION.exe" -ExtensionId ('a' * 32)
 
       - name: Keep the zip as a workflow artifact
         uses: actions/upload-artifact@v4
@@ -82,8 +112,16 @@ jobs:
           name: remotebridge-host-windows
           path: ${{ env.ZIP }}
 
+      - name: Keep the installer as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: remotebridge-setup-windows
+          path: ${{ env.SETUP }}
+
       - name: Attach to the release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ env.ZIP }}
+          files: |
+            ${{ env.ZIP }}
+            ${{ env.SETUP }}

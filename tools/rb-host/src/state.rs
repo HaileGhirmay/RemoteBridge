@@ -48,6 +48,20 @@ pub fn save(path: &Path, device_id: &str) -> io::Result<()> {
     fs::write(path, format!("{device_id}\n"))
 }
 
+/// The saved id counts only while the device key exists. The host wipes the key
+/// when the owner removes the device on the website; the id is then stale.
+pub fn registered_id(saved: Option<String>, has_key: bool) -> Option<String> {
+    saved.filter(|_| has_key)
+}
+
+/// Delete a file. Already absent is fine.
+pub fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// `unattended.txt` next to the device id: `on` when the person at this PC
 /// allowed unattended access. Anything else, or no file, means off.
 pub fn unattended_path() -> PathBuf {
@@ -145,6 +159,22 @@ mod tests {
     fn only_uuid_shaped_ids_are_saved() {
         let path = temp_file("refused.txt");
         assert!(save(&path, "../../etc/passwd").is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_saved_id_without_its_key_is_not_a_registration() {
+        assert_eq!(registered_id(Some(ID.into()), true).as_deref(), Some(ID));
+        assert_eq!(registered_id(Some(ID.into()), false), None);
+        assert_eq!(registered_id(None, true), None);
+    }
+
+    #[test]
+    fn removing_a_file_twice_is_fine() {
+        let path = temp_file("remove.txt");
+        save(&path, ID).unwrap();
+        remove(&path).unwrap();
+        remove(&path).unwrap();
         assert!(!path.exists());
     }
 
